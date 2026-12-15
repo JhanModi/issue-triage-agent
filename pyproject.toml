@@ -1,0 +1,33 @@
+[project]
+name = "issue-triage-agent"
+version = "0.1.0"
+description = "When is an agent worth it? An experiment ladder on GitHub issue triage."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "pydantic>=2",
+    "python-dotenv",
+    "requests",
+    "numpy",
+    "pandas",
+    "scikit-learn",
+    "matplotlib",
+]
+
+[project.optional-dependencies]
+# Pick one LLM provider before Experiment 1: pip install -e ".[anthropic]" or ".[openai]"
+anthropic = ["anthropic"]
+openai = ["openai"]
+# Streamlit review page, at the end of the core experiments
+demo = ["streamlit"]
+dev = ["pytest"]
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+include = ["triage*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
