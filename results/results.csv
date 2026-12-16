@@ -1,3 +1,5 @@
 timestamp,system,split,model,label_f1,label_f1_lo,label_f1_hi,dup_precision,dup_precision_lo,dup_precision_hi,dup_recall,dup_recall_lo,dup_recall_hi,missing_f1,missing_f1_lo,missing_f1_hi,issues,error_rate,median_latency_s,avg_llm_calls,avg_tool_calls,avg_input_tokens,avg_output_tokens
 2026-12-15T14:46:37,e0_floor,dev,-,0.2128,0.2037,0.2221,nan,nan,nan,0.0,0.0,0.0,0.0,0.0,0.0,1270,0.0,0.0,0.0,0.0,0.0,0.0
 2026-12-15T14:46:37,e0_floor,test,-,0.2609,0.2413,0.2792,nan,nan,nan,0.0,0.0,0.0,0.0,0.0,0.0,200,0.0,0.0,0.0,0.0,0.0,0.0
+2026-12-16T13:31:57,e1_workflow,test,qwen3.5:4b,0.6472,0.5488,0.7272,0.0,0.0,0.0,0.0,0.0,0.0,0.1404,0.0308,0.2642,200,0.0,1.4646,1.0,0.0,1348.815,28.395
+2026-12-16T14:18:42,e1_workflow,dev,qwen3.5:4b,0.6935,0.6641,0.7204,0.1667,0.0271,0.3217,0.0571,0.0115,0.1167,0.1631,0.1236,0.2,1270,0.0008,2.0752,0.9992,0.0,1304.4457,29.7142

@@ -9,16 +9,42 @@ time T, a tool must only return things that existed before T.
 """
 
 from datetime import datetime
+from functools import cache
 from typing import Any
+
+from triage.config import CORPUS_PATH
+from triage.data import read_jsonl
+from triage.retrieval import SearchIndex
+
+SNIPPET_CHARS = 300
+
+
+@cache
+def _issue_index() -> SearchIndex:
+    """Every issue in the repo (data/processed/corpus.jsonl), built once per run."""
+    docs = [
+        {**row, "text": f"{row['title']}\n{row['body'] or ''}"} for row in read_jsonl(CORPUS_PATH)
+    ]
+    return SearchIndex(docs)
 
 
 def search_issues(query: str, before: datetime, k: int = 5) -> list[dict[str, Any]]:
     """Past issues similar to `query`, opened before `before`.
 
-    Each result: number, title, snippet, state, created_at, score.
-    TODO: back this with triage.retrieval.SearchIndex over data/processed/issues.jsonl.
+    Each result: number, title, snippet, created_at, score. No state or labels:
+    the corpus is a snapshot from today, so those would leak what happened later.
     """
-    raise NotImplementedError
+    hits = _issue_index().search(query, k=k, before=before)
+    return [
+        {
+            "number": doc["number"],
+            "title": doc["title"],
+            "snippet": (doc["body"] or "")[:SNIPPET_CHARS],
+            "created_at": doc["created_at"],
+            "score": round(score, 2),
+        }
+        for doc, score in hits
+    ]
 
 
 def search_releases(query: str, before: datetime, k: int = 3) -> list[dict[str, Any]]:
