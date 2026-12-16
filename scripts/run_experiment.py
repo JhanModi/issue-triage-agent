@@ -21,8 +21,14 @@ def main() -> None:
     scores = score(records, load_gold(args.split))
     append_results_row(args.system, args.split, scores)
 
+    print(f"\n{args.system} on {args.split} ({len(records)} issues)")
     for name, value in scores.items():
-        print(f"{name:>28}: {value:.3f}")
+        if name.endswith(("_lo", "_hi")):
+            continue
+        ci = f"  [{scores[name + '_lo']:.3f}, {scores[name + '_hi']:.3f}]" if f"{name}_lo" in scores else ""
+        shown = str(value) if isinstance(value, int) else f"{value:.3f}"
+        print(f"  {name:>18}: {shown}{ci}")
+    print("\nnan = undefined (e.g. precision when the system never names a duplicate)")
 
 
 if __name__ == "__main__":

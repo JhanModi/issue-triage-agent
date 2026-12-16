@@ -30,3 +30,5 @@ GITHUB_TOKEN = os.getenv("GITHUB_TOKEN", "")
 TRIAGE_REPO = os.getenv("TRIAGE_REPO", "")
 LLM_PROVIDER = os.getenv("LLM_PROVIDER", "")
 LLM_MODEL = os.getenv("LLM_MODEL", "")
+LLM_BASE_URL = os.getenv("LLM_BASE_URL", "")  # e.g. http://localhost:11434/v1 for Ollama
+LLM_API_KEY = os.getenv("LLM_API_KEY", "")

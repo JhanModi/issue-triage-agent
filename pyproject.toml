@@ -15,9 +15,9 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-# Pick one LLM provider before Experiment 1: pip install -e ".[anthropic]" or ".[openai]"
-anthropic = ["anthropic"]
+# The openai client talks to any OpenAI-compatible server, including local Ollama.
 openai = ["openai"]
+anthropic = ["anthropic"]
 # Streamlit review page, at the end of the core experiments
 demo = ["streamlit"]
 dev = ["pytest"]

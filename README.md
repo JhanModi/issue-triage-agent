@@ -10,13 +10,15 @@ For each issue, the system predicts:
 - **Missing info:** from a fixed checklist (version, steps to reproduce, error output, ...)
 - **Draft reply,** backed by evidence
 
-Repo studied: [astral-sh/uv](https://github.com/astral-sh/uv) · Dev: 1,270 issues (Jul 2025 – Jun 2026) · Test: 200 issues (Jul – mid-Nov 2026) · Search corpus: 9,535 issues · Model: _TBD_
+Repo studied: [astral-sh/uv](https://github.com/astral-sh/uv) · Dev: 1,270 issues (Jul 2025 – Jun 2026) · Test: 200 issues (Jul – mid-Nov 2026) · Search corpus: 9,535 issues · Model: qwen3.5:4b, running locally with Ollama on a 6 GB laptop GPU ($0 per run)
 
 ## Results
 
+Test split (200 issues). Brackets: 95% bootstrap confidence interval. Full rows, dev included, in `results/results.csv`.
+
 | # | System | Label F1 | Dup P / R | Missing-info F1 | Cost / issue | Latency |
 |---|---|---|---|---|---|---|
-| E0 | Most-common-label floor | | | | | |
+| E0 | Most-common-label floor | 0.261 [0.241, 0.279] | – / 0.00 | 0.00 | $0 | ~0 s |
 | E1 | Fixed workflow | | | | | |
 | E2 | Hand-written agent | | | | | |
 | E3 | Tool engineering | | | | | |
@@ -49,10 +51,19 @@ notes.md         Step 0: what maintainers actually do
 ```powershell
 python -m venv .venv
 .venv\Scripts\Activate.ps1
-pip install -e ".[dev]"
+pip install -e ".[openai,dev]"
 copy .env.example .env
 pytest
 ```
+
+The LLM runs locally and costs nothing. Install [Ollama](https://ollama.com), pull the model, and check that it can call tools:
+
+```powershell
+ollama pull qwen3.5:4b
+python scripts/check_llm.py
+```
+
+Any OpenAI-compatible server works instead: change `LLM_BASE_URL`, `LLM_MODEL` and `LLM_API_KEY` in `.env`.
 
 ## Running an experiment
 
