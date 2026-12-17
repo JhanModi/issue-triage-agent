@@ -61,6 +61,7 @@ def run_system(system_name: str, split: str = "dev", limit: int | None = None) -
                 input_tokens=meter.input_tokens,
                 output_tokens=meter.output_tokens,
                 tool_calls=meter.tool_calls,
+                trace=meter.trace,
             )
         )
         if n % 100 == 0:

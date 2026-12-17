@@ -14,14 +14,17 @@ snapshot of the repo, with an open model on a laptop GPU, for $0.
 |---|---|---|---|---|---|---|---|
 | e0-floor | always "bug", the most common dev label; no duplicates, nothing missing | 0.21 | – | 0% | 0.00 | 0 | 0 s |
 | e1-workflow | search earlier issues by title (BM25, top 5), then one qwen3.5:4b call picks the label, duplicate and missing info; reply from a template | 0.69 | 17% (4 of 24) | 6% (4 of 70) | 0.16 | 1 | 2.1 s |
+| e2-agent | the model writes its own searches and decides when to stop (up to 8 calls), then answers through a checked tool | 0.70 | 4% (15 of 409) | 21% (15 of 70) | 0.12 | 5.1 | 19.5 s |
 
 Scores are on the dev split (1,270 issues opened Jul 2025 to Jun 2026). With that many issues,
 the 95% interval on label F1 is about ±0.03. Every metric's interval is in `results/results.csv`.
+e2-agent gave no answer on 13% of dev issues (it hit its 8-call limit); those count as wrong.
 
 **Test split** (200 issues opened Jul to mid-Nov 2026, after the model was released): label F1 is
-0.26 for e0-floor and 0.65 [0.55, 0.73] for e1-workflow, and missing-info F1 is 0.14. Its 14
-duplicates are too few to score. e1-workflow named 5 and none matched the gold, though two of
-them look like real duplicates the gold misses (#21310 → #21309, #23149 → #8947).
+0.26 for e0-floor, 0.65 [0.55, 0.73] for e1-workflow and 0.69 [0.59, 0.76] for e2-agent, and
+missing-info F1 is 0.14 for both models. Its 14 duplicates are too few to score. e1-workflow
+named 5 and none matched the gold, though two of them look like real duplicates the gold misses
+(#21310 → #21309, #23149 → #8947). e2-agent named 49, none matching, and gave up on 10% of issues.
 
 What the metrics mean:
 - **Label F1:** macro-F1 over bug, question and enhancement, so the rarer labels count as much
@@ -65,6 +68,12 @@ e1-workflow:
 issue title -> BM25 over issues opened before it -> top 5 candidates
             -> one LLM call with a JSON schema (duplicate_of: one of the 5, or null)
             -> reply from a template
+
+e2-agent:
+issue -> model -> search_issues(query) -> results back to the model -> ... (up to 8 calls)
+               -> submit_triage(label, duplicate_of, missing)
+                  checked: duplicate_of must be an issue it saw, else the error goes back to the model
+               -> reply from the same template
 ```
 
 ## What I tried
@@ -85,10 +94,40 @@ model choosing from them can do better than that.
 
 For missing info it over-asks: it flagged 427 dev issues, where maintainers asked on 182.
 
-**Next.** E2 is a hand-written agent loop with the same model and search tool. The difference is
-that the model decides what to search for and when to stop, the one variable that changes from
-E1. Then E3 improves the tools (search is the duplicate bottleneck), and E4 adds guardrails
-and verification.
+**Hand-written agent (0.70).** Same model, same search tool, same label and missing-info
+instructions. The one change: the model writes its own queries and decides when it has seen
+enough. The loop is written by hand, no framework: call the model, run the tools it asks for,
+add the results to the conversation, repeat, up to 8 calls. It answers through a
+`submit_triage` tool that code checks: a duplicate must be an issue from its own search
+results, otherwise the error goes back to the model to fix.
+
+Label F1 is flat (0.69 to 0.70), but that hides two opposite effects. On the 918 labelled dev
+issues it answered, it's right 76% of the time against E1's 70% on the same issues. And on 160
+issues (13%) it never answered at all.
+
+- **It searches better.** It queries with error messages, commands and setting names instead
+  of the title, and rewords when nothing matches. The original turned up in its searches for 33
+  of 70 dev duplicates, against 23 in E1's fixed top 5. Duplicate recall went from 6% to 21%.
+- **It calls too many things duplicates.** It named 409, a third of all issues, and got 15
+  right, so precision fell from 17% to 4%. Seeing more similar issues made it more willing to
+  say "duplicate", not better at it. On 18 duplicates it saw the original and didn't pick it.
+- **It doesn't know when to stop.** 139 of the 160 give-ups spent all 8 calls searching and
+  never answered. Few were stuck in a loop (42 repeated a query word for word). Mostly it kept
+  hunting for a better match. On 106 issues it searched for an issue number like "#7575",
+  which a keyword search can't look up.
+- **It asks for less, but less accurately.** It flagged missing info on 281 issues (E1 427,
+  maintainers 182), yet missing-info F1 fell from 0.16 to 0.12.
+- **It costs 5 to 10 times as much.** 5.1 model calls and 14,000 input tokens an issue, against
+  1 call and 1,300 tokens. Median latency was 19.5 s on dev but 10.3 s on test with the same
+  number of calls, so on a laptop wall-clock time is a noisy cost measure; calls and tokens
+  are the steady ones.
+
+So the agent loop pays off where the fixed pipeline was capped (it finds more originals and
+labels better when it finishes), but it needs limits the workflow never did.
+
+**Next.** E3 works on the tools: a way to open an issue by number (the agent kept trying) and
+better search. E4 adds guardrails: force an answer when the call budget runs out, and check a
+named duplicate before accepting it.
 
 ## Limitations
 
@@ -104,10 +143,10 @@ and verification.
   issues were all opened after the model was released.
 - **The corpus is today's snapshot.** Search sees today's text of earlier issues, which may have
   been edited since.
-- **Long issues are cut.** Ollama gives the model a 4,096-token window, so bodies past 6,000
-  characters are truncated. One dev issue (#18428, dense logs) was still too long. Ollama
-  refused it, and it's counted as wrong.
-- **Replies aren't scored yet.** E1's reply is a template. Reply grading comes with E4.
+- **Long issues are cut.** Bodies past 6,000 characters are truncated. E1 ran with Ollama's
+  default 4,096-token window, and one dev issue (#18428, dense logs) was still too long: Ollama
+  refused it, and it's counted as wrong. From E2 on, the window is 8,192 tokens (same weights).
+- **Replies aren't scored yet.** E1 and E2 fill in a template. Reply grading comes with E4.
 - **One repo, one model.** uv and qwen3.5:4b only.
 
 ## Running it
@@ -125,10 +164,12 @@ Then set `GITHUB_TOKEN` in `.env`. Any personal access token works, since it onl
 data, and it raises GitHub's limit from 60 to 5,000 requests an hour.
 
 The model runs on your own GPU, so it's free. Install [Ollama](https://ollama.com/download), then
-download the model (3.3 GB, fits a 6 GB GPU) and check that it can call tools:
+download the model (3.3 GB, fits a 6 GB GPU), give it an 8k-token window (Ollama's default of 4k
+is too small for an agent's growing conversation), and check that it can call tools:
 
 ```powershell
 ollama pull qwen3.5:4b
+ollama create qwen3.5-4b-8k -f ollama/Modelfile
 python scripts/check_llm.py
 ```
 
@@ -140,12 +181,14 @@ python scripts/download_issues.py --corpus   # every issue, open or closed, for 
 python scripts/build_dataset.py              # issues, gold answers, search corpus
 python scripts/run_experiment.py e1_workflow --split dev --limit 50   # quick check
 python scripts/run_experiment.py e1_workflow --split dev
+python scripts/run_experiment.py e2_agent --split dev
 pytest
 ```
 
-Each run adds a row to `results/results.csv` and saves every prediction in `results/runs/`. E1
-takes about 2 seconds an issue on a laptop RTX 3060 (about 45 minutes for dev). Model responses
-are cached in `cache/`, so rerunning an unchanged system is instant.
+Each run adds a row to `results/results.csv` and saves every prediction in `results/runs/`. On a
+laptop RTX 3060, E1 takes about 2 seconds an issue (45 minutes for dev) and E2 about 20 seconds
+(7 hours for dev). Model responses are cached in `cache/`, so rerunning an unchanged system is
+instant, and a stopped run picks up where it left off.
 
 ## Project layout
 
@@ -158,12 +201,13 @@ triage/
   retrieval.py       BM25, written out (hybrid and reranking come in E3)
   tools.py           search_issues, date-filtered so a system never sees later issues
   llm.py             every model call: OpenAI-compatible client, disk cache, token counts
-  meter.py           counts LLM calls, tokens and tool calls per issue
+  meter.py           counts LLM calls, tokens and tool calls per issue, and traces the agent's steps
   metrics.py         label F1, duplicate precision and recall, missing-info F1, bootstrap intervals
   evaluate.py        run a system, score it, add a row to results.csv
-  systems/           one file per experiment: e0_floor, e1_workflow, e2_agent
+  systems/           one file per experiment: e0_floor, e1_workflow, e2_agent (the loop, by hand)
 scripts/             download_issues, build_dataset, run_experiment, check_llm
+ollama/Modelfile     qwen3.5:4b with an 8k-token window
 data/                gold.jsonl (committed); raw/ and processed/ (gitignored)
 results/             results.csv plus one predictions file per run
-tests/               schema, gold rules, retrieval, metrics, evaluation; no model calls
+tests/               schema, gold rules, retrieval, metrics, evaluation, the agent loop; no model calls
 ```

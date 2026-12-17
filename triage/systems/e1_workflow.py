@@ -20,20 +20,27 @@ from triage.tools import search_issues
 N_CANDIDATES = 5  # recall@5 of the true duplicate with title queries on dev: 0.33
 MAX_BODY_CHARS = 6000  # keeps the prompt well inside Ollama's context window
 
-SYSTEM = """You triage new GitHub issues for uv, a Python package and project manager written in Rust.
+INTRO = "You triage new GitHub issues for uv, a Python package and project manager written in Rust."
 
-Answer with JSON:
-- label: exactly one of
+# Shared with Experiment 2, so both systems get the same instructions for these fields.
+LABEL_GUIDE = """- label: exactly one of
   - "bug": uv does something wrong: a crash, an error it should not raise, a wrong result, or a regression.
   - "question": the author asks how to do something or why uv behaves a certain way, without reporting a defect.
-  - "enhancement": a request for a new feature or a change to how uv works.
-- duplicate_of: the number of one earlier issue listed below that reports the same problem or asks for
-  the same thing, or null. Similar is not enough. Most issues are not duplicates.
-- missing: what a maintainer would have to ask the author for before they could act. Usually empty.
+  - "enhancement": a request for a new feature or a change to how uv works."""
+
+MISSING_GUIDE = """- missing: what a maintainer would have to ask the author for before they could act. Usually empty.
   - "version": the uv version is not given and it matters
   - "reproduction_steps": no commands or example that reproduce the problem
   - "error_output": an error is mentioned but its full message or logs are not included
   - "environment": the operating system or Python version matters but is not given"""
+
+SYSTEM = f"""{INTRO}
+
+Answer with JSON:
+{LABEL_GUIDE}
+- duplicate_of: the number of one earlier issue listed below that reports the same problem or asks for
+  the same thing, or null. Similar is not enough. Most issues are not duplicates.
+{MISSING_GUIDE}"""
 
 ASK = {
     "version": "the output of `uv --version`",
@@ -68,15 +75,23 @@ def triage(issue: Issue) -> TriageResult:
     return answer
 
 
-def render(issue: Issue, candidates: list[dict[str, Any]]) -> str:
+def render_issue(issue: Issue) -> str:
+    """The new issue as the model sees it: title, then the body, cut at MAX_BODY_CHARS."""
     body = issue.body[:MAX_BODY_CHARS] + ("\n[truncated]" if len(issue.body) > MAX_BODY_CHARS else "")
-    lines = [f"New issue: {issue.title}", "", body or "(no description)", "", "Earlier issues:"]
-    for c in candidates:
+    return f"New issue: {issue.title}\n\n{body or '(no description)'}"
+
+
+def format_issues(hits: list[dict[str, Any]]) -> str:
+    """Search hits as numbered lines: number, date, title, then the start of the body."""
+    lines = []
+    for c in hits:
         snippet = " ".join(c["snippet"].split())
         lines.append(f"#{c['number']} ({c['created_at'][:10]}) {c['title']}\n    {snippet}")
-    if not candidates:
-        lines.append("(none found)")
-    return "\n".join(lines)
+    return "\n".join(lines) or "(none found)"
+
+
+def render(issue: Issue, candidates: list[dict[str, Any]]) -> str:
+    return f"{render_issue(issue)}\n\nEarlier issues:\n{format_issues(candidates)}"
 
 
 def output_schema(candidates: list[dict[str, Any]]) -> dict[str, Any]:

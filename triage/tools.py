@@ -64,6 +64,22 @@ def search_docs(query: str, k: int = 3) -> list[dict[str, Any]]:
     raise NotImplementedError
 
 
-# Experiment 2: the tool definitions you send to the model (name, description,
-# input schema) go here too, next to the functions they describe, so the
-# description and the code can't drift apart.
+# What the model sees in Experiment 2, next to the function it describes so the two
+# can't drift apart. `before` and `k` are not offered: the agent loop fills them in,
+# so the model can't search the future.
+SEARCH_ISSUES_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "search_issues",
+        "description": (
+            "Keyword search (BM25) over uv's earlier issues, opened before the one you are triaging. "
+            "Returns up to 5: number, date, title and the start of the body. Distinctive words work "
+            "best: an error message, a command, a setting or a feature name."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {"query": {"type": "string", "description": "Words to search for"}},
+            "required": ["query"],
+        },
+    },
+}

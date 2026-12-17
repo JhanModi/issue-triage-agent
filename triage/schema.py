@@ -5,7 +5,7 @@ this shape, one evaluate.py can score every experiment the same way.
 """
 
 from datetime import datetime
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
@@ -90,3 +90,4 @@ class RunRecord(BaseModel):
     input_tokens: int = 0
     output_tokens: int = 0
     tool_calls: int = 0  # from Experiment 2 on
+    trace: list[dict[str, Any]] = Field(default_factory=list)  # the agent's steps, in order
