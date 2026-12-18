@@ -16,3 +16,6 @@ data/processed/*
 
 # LLM response cache
 cache/
+
+# Decisions saved by the review page
+data/reviews.jsonl

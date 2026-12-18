@@ -1,0 +1,24 @@
+# Look of the review page (demo/app.py). Streamlit reads this when run from the repo root.
+
+[theme]
+base = "light"
+primaryColor = "#2F5BEA"
+backgroundColor = "#FAFBFC"
+secondaryBackgroundColor = "#F1F4F8"
+textColor = "#1A2233"
+borderColor = "#E2E7EE"
+linkColor = "#2F5BEA"
+linkUnderline = false
+codeTextColor = "#22325F"
+codeBackgroundColor = "#EEF2FB"
+font = "Geist:https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&display=swap, sans-serif"
+codeFont = "Geist Mono:https://fonts.googleapis.com/css2?family=Geist+Mono:wght@400;500&display=swap, monospace"
+baseRadius = "10px"
+buttonRadius = "8px"
+showWidgetBorder = true
+
+[client]
+toolbarMode = "minimal"
+
+[browser]
+gatherUsageStats = false

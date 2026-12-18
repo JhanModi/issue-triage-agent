@@ -1,14 +1,48 @@
 # Issue Triage Agent
 
 Triage new GitHub issues on [astral-sh/uv](https://github.com/astral-sh/uv): label the issue, find the
-earlier issue it duplicates, list what information is missing, and draft a reply. Each step is
+earlier issue it duplicates, list what information is missing, and draft a reply. Each part is
 scored against what the maintainers actually did.
 
 The study asks when an agent is worth it. It starts from a fixed workflow and moves toward a
-hand-written agent one change at a time, measuring each step. Everything runs offline on a
-snapshot of the repo, with an open model on a laptop GPU, for $0.
+hand-written agent one change at a time, measuring each step and letting each result pick the
+next experiment. Everything runs offline on a snapshot of the repo, with an open 4B model on a
+laptop GPU, for $0.
+
+**Where it ended.** The final system (E6) is a hand-written agent loop over keyword search, with
+three guardrails in code: a forced answer when it runs out of calls, a second look at every
+duplicate it names, and a rule that only bugs get asked for more information. On 200 held-out
+issues opened after the model was released, it labels with macro-F1 0.73 (always "bug": 0.26;
+fixed workflow: 0.65), never gives up, and makes about 5 model calls an issue. Duplicates are
+still the weak spot: on dev it finds 15 of 70, and 139 of the 154 it names are wrong by the
+answer key, though some of those look like real duplicates the key misses. A Streamlit page shows
+every step the agent took and lets a person approve or correct its triage before anything is
+posted.
+
+## Demo
+
+```powershell
+streamlit run demo/app.py
+```
+
+A review page for the final system:
+- **Pick an issue** from the held-out test set, the dev set, or write your own. Filters jump to
+  the cases worth seeing: right duplicates found, duplicates the check dropped, issues where it
+  ran out of searches, labels that differ from the maintainers'.
+- **See how the agent investigated**, step by step: each search and the issues it returned, each
+  triage it submitted and any the checker sent back, the forced answer when it ran out of calls,
+  the duplicate check's verdict, and the missing-info rule.
+- **Review the triage:** change the label, duplicate, what to ask for or the reply, then approve
+  or reject. Decisions are added to `data/reviews.jsonl`. Nothing is posted to GitHub.
+- **Compare with the maintainers:** for dev and test issues, a panel shows what they did.
+
+Dev and test issues open on the saved E6 run, so browsing them needs no model. "Run the agent
+again" and "Your own" call the model; calls already in the cache replay instantly.
 
 ## Results
+
+The main ladder, on the dev split. e6 is the final system; e3, which was dropped, is only in the
+subset table further down.
 
 | Run | Change | Label F1 | Dup precision | Dup recall | Missing-info F1 | LLM calls | p50 latency |
 |---|---|---|---|---|---|---|---|
@@ -18,7 +52,7 @@ snapshot of the repo, with an open model on a laptop GPU, for $0.
 | e4-force-answer | e2-agent, but if it hasn't answered after 7 calls, the 8th must answer (JSON schema, no searching) | 0.74 | 4% (15 of 395) | 21% (15 of 70) | 0.14 | 5.1 | ≈ 20 s* |
 | e5-check-duplicate | e4-force-answer, plus one call that reads both issues and drops a named duplicate unless it's the same problem | 0.74 | 6% (12 of 201) | 17% (12 of 70) | 0.14 | 5.5 | ≈ 21 s* |
 | e5b-strict-check | e5's check, but it first writes each issue's problem in one sentence (best of 3 stricter checks on the dev subset) | 0.74 | 10% (15 of 154) | 21% (15 of 70) | 0.14 | 5.5 | ≈ 21 s* |
-| e6-missing-info | e5b, but missing info is kept only on issues labelled bug (best of 3 fixes on dev; the other two used a model call) | 0.74 | 10% (15 of 154) | 21% (15 of 70) | 0.16 | 5.5 | ≈ 21 s* |
+| **e6-missing-info (final)** | e5b, but missing info is kept only on issues labelled bug (best of 3 fixes on dev; the other two used a model call) | 0.74 | 10% (15 of 154) | 21% (15 of 70) | 0.16 | 5.5 | ≈ 21 s* |
 
 Scores are on the dev split (1,270 issues opened Jul 2025 to Jun 2026). With that many issues,
 the 95% interval on label F1 is about ±0.03. Every metric's interval is in `results/results.csv`.
@@ -62,27 +96,25 @@ What the metrics mean:
 - **Missing-info F1:** micro-F1 over (issue, missing field) pairs, against what a maintainer
   asked for. The fields are version, reproduction steps, error output and environment.
 
-## Problem
-
-uv gets dozens of issues a week. A maintainer's first pass is the same each time: what kind of
-issue is this, has it been reported before, and can I act on it or do I need to ask for
-something first? Doing that pass automatically sounds easy. The data says otherwise:
-
-- **Duplicates are rare and look like everything else.** 70 of 1,270 dev issues (6%) are
-  duplicates with a known original, and almost every issue has similar-looking earlier ones.
-  A BM25 score cutoff alone was right less than 4% of the time at every cutoff.
-- **Search rarely finds the original.** People describe the same bug in different words. A
-  title search ranks the true original first for 16% of dev duplicates, and has it in the top
-  20 for only 40%.
-- **Maintainers rarely ask for more.** They asked on 182 of 1,270 issues (14%): reproduction
-  steps 93, error output 53, environment 43, version 34. A system that asks every time is noise.
-- **Bug or question is a judgment call.** "Why does uv do X?" can be either. The labels are
-  uneven (bug 499, question 350, enhancement 215), and 206 issues carry no single type label.
-- **No looking ahead.** A system sees only what existed when the issue was opened: its title
-  and body, plus earlier issues through search. The answers come from what happened later:
-  labels, comments, how it was closed.
-
 ## Architecture
+
+The final system, E6, in the order it runs:
+
+```
+new issue (title + body, as opened)
+  -> agent loop: up to 8 calls to qwen3.5:4b, written by hand, no framework
+       search_issues(query): BM25 over issues opened before this one -> 5 hits with snippets
+       submit_triage(label, duplicate_of, missing)
+         checked in code: duplicate_of must be an issue it was shown, else the error goes back
+       no answer after 7 calls: the 8th gets no tools and must answer in a JSON schema   (E4)
+  -> duplicate check: if it named one, one call reads both issues, writes each problem in
+       one sentence, then answers same_problem; false drops the duplicate              (E5, E5b)
+  -> missing-info rule: if the label isn't bug, ask for nothing                         (E6)
+  -> reply from a template: a duplicate notice, the questions to ask, or a thank-you
+  -> human review on the demo page: approve, edit or reject
+```
+
+Data and scoring:
 
 ```
 GitHub REST API -> download_issues -> closed issues, comments, releases; all 9,535 issues
@@ -91,7 +123,11 @@ GitHub REST API -> download_issues -> closed issues, comments, releases; all 9,5
                                    -> corpus.jsonl   every issue, for search
 
 issue -> system -> label, duplicate_of, missing, reply -> score against gold -> results.csv
+```
 
+Every experiment, as a change to the one before:
+
+```
 e1-workflow:
 issue title -> BM25 over issues opened before it -> top 5 candidates
             -> one LLM call with a JSON schema (duplicate_of: one of the 5, or null)
@@ -117,7 +153,47 @@ e5b-strict-check: e5, but the check answers {"new_issue": one sentence, "earlier
 e6-missing-info: e5b -> if the label isn't bug, clear the missing info and rewrite the reply
 ```
 
-## What I tried
+## Problem
+
+uv gets dozens of issues a week. A maintainer's first pass is the same each time: what kind of
+issue is this, has it been reported before, and can I act on it or do I need to ask for
+something first? Doing that pass automatically sounds easy. The data says otherwise:
+
+- **Duplicates are rare and look like everything else.** 70 of 1,270 dev issues (6%) are
+  duplicates with a known original, and almost every issue has similar-looking earlier ones.
+  A BM25 score cutoff alone was right less than 4% of the time at every cutoff.
+- **Search rarely finds the original.** People describe the same bug in different words. A
+  title search ranks the true original first for 16% of dev duplicates, and has it in the top
+  20 for only 40%.
+- **Maintainers rarely ask for more.** They asked on 182 of 1,270 issues (14%): reproduction
+  steps 93, error output 53, environment 43, version 34. A system that asks every time is noise.
+- **Bug or question is a judgment call.** "Why does uv do X?" can be either. The labels are
+  uneven (bug 499, question 350, enhancement 215), and 206 issues carry no single type label.
+- **No looking ahead.** A system sees only what existed when the issue was opened: its title
+  and body, plus earlier issues through search. The answers come from what happened later:
+  labels, comments, how it was closed.
+
+## What worked and what didn't
+
+| Experiment | Change | Kept? | What happened |
+|---|---|---|---|
+| E1 fixed workflow | one model call picks from the top 5 search results | baseline | label F1 0.21 → 0.69; duplicates capped by search, which found the original for a third of them |
+| E2 agent loop | the model writes its own searches and decides when to stop | yes | duplicate recall 6% → 21% and better labels when it answers, but 13% give-ups and a third of all issues called duplicates |
+| E3 `get_issue` tool | open an earlier issue by number | no | fixed the number searches it was built for, but the agent opened issues by habit and give-ups rose from 10% to 28% |
+| E4 forced answer | the 8th call must answer | yes | give-ups 13% → 0, label F1 0.70 → 0.74 |
+| E5 duplicate check | a second call reads both issues | yes | wrong duplicate replies 380 → 189 |
+| E5b strict check | the check writes both problems down first | yes | 189 → 139 with no right duplicate lost |
+| E6 missing-info rule | only bugs get asked for more | yes | missing-info F1 0.142 → 0.160, a small gain whose paired interval excludes zero |
+
+Tried and dropped along the way: a BM25 score cutoff for duplicates (right under 4% of the time
+at every cutoff), the duplicate check with the model's thinking on (7 times slower and worse), a
+stricter "unsure means no" check (lost 6 of 15 right duplicates), and two model-based
+missing-info fixes (both scored lower than the one-line rule).
+
+## Experiment log
+
+Each experiment in full, in the order it ran. The number in brackets is dev label F1, unless
+noted.
 
 **Floor (0.21).** Always predict "bug" with no duplicate and nothing missing. Every system has to
 beat this, and running it first proved the harness end to end before any model calls.
@@ -305,28 +381,89 @@ The lesson: a free rule in code beat both model calls. Neither check could judge
 needs, and the target is noisy too: 131 of the 182 dev answers come from reading a maintainer's
 first reply. E6 still asks on 341 issues, nearly twice as many as maintainers.
 
-**Next.** Questions labelled as bugs: 148 of E6's 262 dev label mistakes, and since E6 asks only on
-bugs, they also carry 70 of its 307 wrong asks. Then the remaining asks on real bugs, and the
-duplicate replies (139, some likely real).
+## What the label mistakes show
+
+E6 gets 262 of 1,064 labelled dev issues wrong. The biggest confusion is questions called bugs
+(148), then bugs called questions (34) and questions called feature requests (30).
+
+**Most labels are the author's own choice.** Each of uv's three issue forms sets a label
+automatically: the bug report form sets bug, the feature request form enhancement, the question
+form question. The form shows in the issue text as its headings, so the agent can see it.
+
+| Labelled dev issues | Issues | E6 right |
+|---|---|---|
+| Maintainers kept the form's label | 824 | 707 |
+| Maintainers changed it | 161 | 29 |
+| Filed without a form | 79 | 66 |
+
+- **The agent overrides the author's form 148 times and is right on 29.** The other 119 are
+  almost half of its label mistakes.
+- **Copying the form's label would score label F1 0.83, against E6's 0.74** (paired gain +0.09,
+  interval +0.07 to +0.12). But it would catch none of the 161 issues maintainers relabelled,
+  and catching those is the real triage work. A label score that high would mostly measure
+  agreement with the author, so label results are best read as two numbers: how many of the
+  author's right labels a system keeps, and how many wrong ones it catches. The experiments stop
+  at E6, so this rule wasn't built.
+- **Questions called bugs have two causes.** 114 are bug reports that maintainers changed to
+  question. In the 12 I read, the maintainer's reply was mostly "this is expected", "see the
+  docs" or "the problem is in your code". Telling those apart needs uv's documented behaviour,
+  which the agent has no tool for. Another 30 were filed with the question form but quote an
+  error message, and the model reads the error as a bug.
+- **It isn't the agent loop.** Forced answers account for only 35 of the 148, and E1, with no
+  loop, made the same mistake on 84 of the same issues.
+
+## Key learnings
+
+1. **An agent loop pays off only with limits in code.** Letting the model write its own searches
+   found nearly four times as many right duplicates and labelled better, but left alone it often didn't stop
+   (13% gave up) and called a third of all issues duplicates. Every fix that stuck was a few lines
+   of code around the model: a checked submit tool, a forced final answer, a rule for missing info.
+2. **A tool changes more than the step it was built for.** `get_issue` fixed exactly the failure
+   it targeted and nearly tripled give-ups, because the agent opened issues by habit and spent
+   its budget doing it.
+3. **A second look helps, but a checker made from the same small model shares its bias.** The
+   duplicate check halved wrong duplicate replies. Making it write down what each issue is about
+   before deciding beat turning on the model's thinking, which was slower and kept more mistakes.
+4. **A cheap rule can beat a model call.** For missing info, a one-line rule beat two model-based
+   checks, which couldn't tell a needed request from an unneeded one.
+5. **Check the answer key before trusting a score.** The gold misses some duplicates, part of its
+   missing-info answers are read from comments, and most labels come from the author's choice of
+   form. Several "errors" were the key's, and one trivial rule would have raised label F1 by 0.09
+   without doing any triage.
+6. **Small differences need rules set in advance and paired comparisons.** Each variant sweep had
+   its selection rule written down before running, tuning stayed on dev, and test was run once
+   per experiment. When intervals overlapped, a paired bootstrap on the same issues settled it.
+7. **Caching every model call made the ladder affordable.** An experiment that changes only later
+   steps replays the agent's earlier calls from disk, so a full dev run took minutes instead of
+   7 hours.
 
 ## Limitations
 
+- **Duplicates remain unsolved.** On dev the final system finds 15 of 70 and is wrong on 139 of
+  the 154 it names; on test it named 13 and none matched the answer key. Search is the ceiling:
+  the agent's searches turned up the original for about half of the dev duplicates.
 - **Duplicates are scored against a parsed answer.** GitHub doesn't record which issue a
   duplicate duplicates, so `triage/gold.py` reads it from maintainer comments. 15 duplicates have
-  no usable earlier target and are flagged. The gold also misses some duplicates: 2 of E1's 5
-  "wrong" ones on test look real.
+  no usable earlier target and are flagged. The gold also misses some duplicates: several "wrong"
+  ones on dev and test look real (e.g. #14835 and #13638 report the same error word for word).
+- **Labels mostly reflect the author's choice of form.** See the label findings above: 84% of
+  issues filed with a form keep the label the form set.
 - **Missing-info answers are noisy.** The `needs-mre` label is reliable. The rest comes from what
-  a maintainer's first reply asks for (131 dev issues, flagged `missing_from_comment`).
+  a maintainer's first reply asks for (131 dev issues, flagged `missing_from_comment`). The final
+  system still asks on 341 dev issues, where maintainers asked on 182.
+- **Replies aren't scored.** They're a template filled from the other three answers; the demo
+  leaves the final wording to the reviewer.
 - **The test set is small and skews easy.** 200 issues and 14 duplicates. Only closed issues are
   included, and recent issues close faster when they're simple.
 - **Dev may overlap the model's training data.** Dev issues run from Jul 2025 to Jun 2026; test
   issues were all opened after the model was released.
+- **Latency after E3 wasn't measured.** E4 to E6 replayed the agent's calls from the cache, so
+  their recorded times are near zero. Calls and tokens are the reliable cost measures.
 - **The corpus is today's snapshot.** Search sees today's text of earlier issues, which may have
   been edited since.
 - **Long issues are cut.** Bodies past 6,000 characters are truncated. E1 ran with Ollama's
   default 4,096-token window, and one dev issue (#18428, dense logs) was still too long: Ollama
   refused it, and it's counted as wrong. From E2 on, the window is 8,192 tokens (same weights).
-- **Replies aren't scored yet.** E1 and E2 fill in a template. Reply grading comes with E4.
 - **One repo, one model.** uv and qwen3.5:4b only.
 
 ## Running it
@@ -336,7 +473,7 @@ Requires Python 3.11+.
 ```powershell
 python -m venv .venv
 .venv\Scripts\Activate.ps1
-pip install -e ".[openai,dev]"
+pip install -e ".[openai,demo,dev]"
 copy .env.example .env
 ```
 
@@ -369,6 +506,7 @@ python scripts/run_experiment.py e5b_strict_check --split dev
 python scripts/run_experiment.py e6_missing_info --split dev
 python scripts/compare_runs.py e5b_strict_check e6_missing_info --split dev   # paired, no model calls
 pytest
+streamlit run demo/app.py                    # the review page
 ```
 
 Each run adds a row to `results/results.csv` and saves every prediction in `results/runs/`. On a
@@ -384,7 +522,7 @@ triage/
   config.py          paths and .env settings
   data.py            JSONL loading
   gold.py            rules that turn maintainer actions into answers, with flags for doubtful ones
-  retrieval.py       BM25, written out (hybrid and reranking come in E3)
+  retrieval.py       BM25, written out
   tools.py           search_issues and get_issue, date-filtered so a system never sees later issues
   llm.py             every model call: OpenAI-compatible client, disk cache, token counts
   meter.py           counts LLM calls, tokens and tool calls per issue, and traces the agent's steps
@@ -394,6 +532,7 @@ triage/
   systems/           one file per experiment: e0_floor, e1_workflow, e2_agent (the loop, by hand), e3_tools,
                      e4_force_answer, e5_check_duplicate, e5b_strict_check, e6_missing_info
 scripts/             download_issues, build_dataset, run_experiment, compare_runs, check_llm
+demo/app.py          the Streamlit review page; its theme is in .streamlit/config.toml
 ollama/Modelfile     qwen3.5:4b with an 8k-token window
 data/                gold.jsonl and dev_subset.json (committed); raw/ and processed/ (gitignored)
 results/             results.csv plus one predictions file per run
