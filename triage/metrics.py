@@ -111,3 +111,34 @@ def bootstrap_ci(
         return math.nan, math.nan
     low, high = np.percentile(values, [100 * alpha / 2, 100 * (1 - alpha / 2)])
     return float(low), float(high)
+
+
+def paired_bootstrap(
+    metric: Callable[[Sequence[Any], Sequence[Any]], float],
+    gold: Sequence[Any],
+    pred_a: Sequence[Any],
+    pred_b: Sequence[Any],
+    n_resamples: int = 1000,
+    alpha: float = 0.05,
+    seed: int = 0,
+) -> tuple[float, float, float]:
+    """How much system B beats system A on the same issues: metric(B) - metric(A), with an interval.
+
+    Each resample draws the same issues for both systems, so luck they share (which issues
+    happen to be easy) cancels out. Use it when the two systems' own intervals overlap: if this
+    interval excludes 0, the difference is real.
+    """
+    rng = np.random.default_rng(seed)
+    n = len(gold)
+    diffs = []
+    for _ in range(n_resamples):
+        idx = rng.integers(0, n, n)
+        g = [gold[i] for i in idx]
+        diff = metric(g, [pred_b[i] for i in idx]) - metric(g, [pred_a[i] for i in idx])
+        if not math.isnan(diff):
+            diffs.append(diff)
+    point = metric(gold, pred_b) - metric(gold, pred_a)
+    if not diffs:
+        return point, math.nan, math.nan
+    low, high = np.percentile(diffs, [100 * alpha / 2, 100 * (1 - alpha / 2)])
+    return point, float(low), float(high)

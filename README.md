@@ -15,13 +15,18 @@ snapshot of the repo, with an open model on a laptop GPU, for $0.
 | e0-floor | always "bug", the most common dev label; no duplicates, nothing missing | 0.21 | – | 0% | 0.00 | 0 | 0 s |
 | e1-workflow | search earlier issues by title (BM25, top 5), then one qwen3.5:4b call picks the label, duplicate and missing info; reply from a template | 0.69 | 17% (4 of 24) | 6% (4 of 70) | 0.16 | 1 | 2.1 s |
 | e2-agent | the model writes its own searches and decides when to stop (up to 8 calls), then answers through a checked tool | 0.70 | 4% (15 of 409) | 21% (15 of 70) | 0.12 | 5.1 | 19.5 s |
-| e4-force-answer | e2-agent, but if it hasn't answered after 7 calls, the 8th must answer (JSON schema, no searching) | 0.74 | 4% (15 of 395) | 21% (15 of 70) | 0.14 | 5.1 | ≈ 19.5 s* |
+| e4-force-answer | e2-agent, but if it hasn't answered after 7 calls, the 8th must answer (JSON schema, no searching) | 0.74 | 4% (15 of 395) | 21% (15 of 70) | 0.14 | 5.1 | ≈ 20 s* |
+| e5-check-duplicate | e4-force-answer, plus one call that reads both issues and drops a named duplicate unless it's the same problem | 0.74 | 6% (12 of 201) | 17% (12 of 70) | 0.14 | 5.5 | ≈ 21 s* |
+| e5b-strict-check | e5's check, but it first writes each issue's problem in one sentence (best of 3 stricter checks on the dev subset) | 0.74 | 10% (15 of 154) | 21% (15 of 70) | 0.14 | 5.5 | ≈ 21 s* |
+| e6-missing-info | e5b, but missing info is kept only on issues labelled bug (best of 3 fixes on dev; the other two used a model call) | 0.74 | 10% (15 of 154) | 21% (15 of 70) | 0.16 | 5.5 | ≈ 21 s* |
 
 Scores are on the dev split (1,270 issues opened Jul 2025 to Jun 2026). With that many issues,
 the 95% interval on label F1 is about ±0.03. Every metric's interval is in `results/results.csv`.
 e2-agent gave no answer on 13% of dev issues (it hit its 8-call limit); those count as wrong.
-e4-force-answer answers every issue. *Its first 7 calls replayed from e2-agent's cache, so its
-latency wasn't measured; it's e2-agent's plus one short call on the 17% of issues that reach it.
+e4-force-answer answers every issue. *e4, e5, e5b and e6 replayed the agent's steps from
+e2-agent's cache, so their latency wasn't measured: e4 adds one short call on the 17% of issues
+that reach the 8th call, e5 and e5b add another on the 31% where the agent names a duplicate, and
+e6 adds none.
 
 **Test split** (200 issues opened Jul to mid-Nov 2026, after the model was released): label F1 is
 0.26 for e0-floor, 0.65 [0.55, 0.73] for e1-workflow, 0.69 [0.59, 0.76] for e2-agent and 0.73
@@ -29,6 +34,11 @@ latency wasn't measured; it's e2-agent's plus one short call on the 17% of issue
 duplicates are too few to score. e1-workflow named 5 and none matched the gold, though two of
 them look like real duplicates the gold misses (#21310 → #21309, #23149 → #8947). e2-agent named
 49, none matching, and gave up on 10% of issues; e4-force-answer named 48 and gave up on none.
+e5-check-duplicate kept 20 of e4's 48 duplicates and e5b-strict-check 13, still none matching,
+with the same labels. Test was run once for e5b, after the dev comparison had picked its check.
+e6-missing-info, also run once after its dev comparison, raised missing-info F1 from 0.10 to 0.13
+[0.03, 0.24]: it asked on 45 issues instead of 54 (maintainers asked on 13), with the same 4
+right asks.
 
 **Dev subset** (300 issues: all 70 dev duplicates plus 230 random others, listed in
 `data/dev_subset.json`). A full dev run of an agent takes 7 hours, so from E3 on each change is
@@ -40,6 +50,9 @@ table counts false alarms: wrong duplicates named on the 230 issues that aren't 
 | e2-agent | as above (scored from its full dev run) | 0.76 | 15 | 77 | 0.09 | 10% | 5.0 | 13,200 |
 | e3-tools | adds `get_issue(number)`: open an earlier issue by its number | 0.66 | 17 | 76 | 0.19 | 28% | 5.8 | 16,100 |
 | e4-force-answer | back to e2-agent; the 8th call must answer | 0.79 | 15 | 74 | 0.11 | 0% | 5.0 | 13,200 |
+| e5-check-duplicate | adds a check on each duplicate e4 names | 0.79 | 12 | 36 | 0.11 | 0% | 5.4 | 13,500 |
+| e5b-strict-check | e5 with a stricter check | 0.79 | 15 | 29 | 0.11 | 0% | 5.4 | 13,500 |
+| e6-missing-info | e5b; missing info only on bugs | 0.79 | 15 | 29 | 0.14 | 0% | 5.4 | 13,500 |
 
 What the metrics mean:
 - **Label F1:** macro-F1 over bug, question and enhancement, so the rarer labels count as much
@@ -94,6 +107,14 @@ e3-tools: the same loop, plus get_issue(number) -> date, title, first 1,500 char
 
 e4-force-answer: e2-agent's loop; if there's no answer after 7 calls, the 8th gets no tools
                  -> must answer in a JSON schema (duplicate_of: an issue it was shown, or null)
+
+e5-check-duplicate: e4-force-answer -> if it names a duplicate, one more call reads both issues
+                    -> {"same_problem": true/false}; false drops the duplicate, the rest is kept
+
+e5b-strict-check: e5, but the check answers {"new_issue": one sentence, "earlier_issue": one
+                  sentence, "same_problem": true/false}, writing both problems before deciding
+
+e6-missing-info: e5b -> if the label isn't bug, clear the missing info and rewrite the reply
 ```
 
 ## What I tried
@@ -193,9 +214,100 @@ The lesson: stopping is a guardrail the loop should own, not something left to t
 it stops matters too: a forced answer with no way to say "not sure" pushes the doubt somewhere
 else, here into asking for reproduction steps. E4 is now the best system.
 
-**Next.** The biggest remaining failure is duplicate false alarms: 380 of 1,270 dev issues get
-a wrong "this is a duplicate" reply, the most damaging mistake a triage bot can make. Then
-over-asking for missing info, then questions labelled as bugs.
+**A second look at each duplicate (0.74).** E4 told 380 dev authors their issue was a duplicate
+when it wasn't, the most damaging mistake a triage bot can make. The agent picks from
+300-character snippets, and "looks similar" is enough for it. E5 adds one model call after the
+agent answers: it reads the new issue and the named earlier one (its first 1,500 characters) and
+answers in JSON whether they're the same problem. If not, the duplicate is dropped and the label
+and missing info are kept. Only the checks were new calls, so the full dev run took minutes.
+
+- **Wrong duplicate replies halved, from 380 to 189.** On issues that aren't duplicates, it
+  dropped 185 of the agent's 354 claims.
+- **It cost 3 of the 15 right ones.** Recall fell from 21% to 17%; precision rose from 4% to 6%.
+- **It's still too lenient.** It agreed with the agent on 169 of those 354 (48%). Asked "same
+  problem?" about two issues that look alike, the small model says yes about half the time.
+- **Some "wrong" answers may be right.** On real duplicates where the agent named a different
+  original than the answer key, the check kept 20 of 26. In 3 of them the named issue is itself
+  a duplicate of the same original: a chain the answer key can't credit.
+- **It's cheap:** 0.3 extra calls and 300 extra input tokens an issue (2%). Labels and missing
+  info are identical to E4's.
+- On test it dropped 28 of the 48 named duplicates; none of E4's were right to begin with.
+
+The lesson: a separate check that sees more than the agent did catches about half of its
+mistakes for very little cost. But a checker made from the same small model shares its bias
+toward "yes". E5 is now the best system: 3 right duplicates traded for 191 fewer wrong ones.
+
+**A stricter check (E5b, 0.74).** E5's check still agreed with the agent on 48% of the issues
+that aren't duplicates. E5b keeps everything else about E5 and tries three stricter checks, each
+changing one thing about E5's. They were compared on the dev subset with a rule set before
+running them: keep at least E5's 12 of 15 right duplicates, then fewest wrong duplicate replies.
+Test wasn't run until the winner was picked.
+
+| Check (on the 115 duplicates e4 named in the dev subset) | Right kept (of 15) | Wrong replies | Time per check |
+|---|---|---|---|
+| E5's | 12 | 56 | 2 s |
+| **reason_first:** write each issue's problem in one sentence, then decide | **15** | **45** | 3 s |
+| thinking: E5's check with the model's thinking on | 14 | 59 | 21 s; 5 gave no verdict |
+| unsure_is_no: "true" only if confident one fix would close both | 9 | 25 | 1 s |
+
+reason_first won. On full dev:
+- **Wrong duplicate replies fell from 189 to 139** (E4: 380). On issues that aren't duplicates it
+  agreed with the agent 35% of the time, down from 48%.
+- **No right duplicate was lost.** Recall is back to 21%, and precision rose from 6% to 10%.
+- **Thinking didn't help.** It was 7 times slower, sometimes thought past its 2,048-token limit
+  without answering, and kept more wrong duplicates than E5. Making the model commit to what each
+  issue is about before deciding worked better than letting it think freely.
+- **unsure_is_no shows the trade-off:** the strictest rule removed the most wrong duplicates but
+  also 6 of the 15 right ones.
+- On test it named 13 duplicates (E5: 20), none matching the gold. Labels and missing info are
+  identical to E4's.
+
+**The answer key may be part of the problem.** In reason_first's sentences, several "wrong"
+duplicates it keeps look real: #14835 and #13638 report the same `cargo install` error word for
+word, #15078 and #15057 the same `uv sync` failure, #15401 and #10942 the same jemalloc crash on
+a Raspberry Pi 5. The gold only knows the duplicates maintainers marked, so 139 is an upper
+bound on wrong replies until a sample is checked by hand.
+
+**Over-asking (E6, missing info 0.16).** E5b asks the author for more information on 444 dev
+issues, where maintainers asked on 182, and only 49 of its 465 asks match:
+- **Forced answers ask on 186 of the 219 issues that reach them**, nearly always for reproduction
+  steps. The agent's own answers ask less often but are no more accurate (9% right).
+- **On issues it labels question or enhancement, 3 of its 112 asks are right.**
+- **Two thirds of the asks are for reproduction steps** (43 of 335 right). Asks for the version
+  (2 of 74) and environment (0 of 17) are no better than guessing.
+
+E6 keeps the agent's steps exactly as E5b's and changes only the missing-info decision after it.
+Three fixes were compared on full dev (the subset has only 36 issues where maintainers asked),
+with a rule set before running them: highest missing-info F1; ties go to fewer model calls.
+
+| Fix | Missing-info F1 | Asks on (of 1,270) | Asks right | Extra model calls |
+|---|---|---|---|---|
+| none (E5b) | 0.142 [0.107, 0.180] | 444 | 49 of 465 | 0 |
+| **bugs_only:** a rule in code; only an issue labelled bug can be missing info | **0.160** [0.118, 0.199] | **341** | **46 of 353** | **0** |
+| check_asks: a call quotes what the issue says about each thing asked for and keeps only what's needed | 0.121 [0.078, 0.164] | 176 | 25 of 190 | 444 |
+| separate: a call notes what the issue gives, then decides what to ask, ignoring the agent's list | 0.067 [0.043, 0.094] | 173 | 25 of 520 | 1,270 |
+
+bugs_only won:
+- **It removed 109 wrong asks and 3 right ones.** Missing-info F1 rose from 0.14 to 0.16 on dev,
+  0.11 to 0.14 on the subset and 0.10 to 0.13 on test, with every other answer unchanged.
+- **The gain is small but real.** Each system's own interval overlaps the other's, so I added a
+  paired comparison (`scripts/compare_runs.py`): it resamples the same issues for both systems, so
+  the luck they share cancels out. The gain's interval excludes zero on all three splits: +0.017
+  [+0.004, +0.028] on dev, +0.025 [+0.009, +0.046] on the subset, +0.023 [+0.003, +0.051] on test.
+- **The rule isn't true of the gold.** Maintainers asked on 60 questions and 12 feature requests.
+  It helps only because the agent's asks on those were nearly all wrong.
+- **check_asks couldn't tell right asks from wrong ones.** It dropped 49% of the right asks and 60%
+  of the wrong ones, close to a coin flip, and cost a call on a third of the issues.
+- **separate over-asked in a new way.** On 101 issues it asked for all four fields: anything the
+  issue didn't state, it treated as missing.
+
+The lesson: a free rule in code beat both model calls. Neither check could judge what a maintainer
+needs, and the target is noisy too: 131 of the 182 dev answers come from reading a maintainer's
+first reply. E6 still asks on 341 issues, nearly twice as many as maintainers.
+
+**Next.** Questions labelled as bugs: 148 of E6's 262 dev label mistakes, and since E6 asks only on
+bugs, they also carry 70 of its 307 wrong asks. Then the remaining asks on real bugs, and the
+duplicate replies (139, some likely real).
 
 ## Limitations
 
@@ -252,6 +364,10 @@ python scripts/run_experiment.py e1_workflow --split dev
 python scripts/run_experiment.py e2_agent --split dev
 python scripts/run_experiment.py e3_tools --split devsub   # the 300-issue subset, about 2 hours
 python scripts/run_experiment.py e4_force_answer --split dev   # minutes if e2_agent's dev run is cached
+python scripts/run_experiment.py e5_check_duplicate --split dev
+python scripts/run_experiment.py e5b_strict_check --split dev
+python scripts/run_experiment.py e6_missing_info --split dev
+python scripts/compare_runs.py e5b_strict_check e6_missing_info --split dev   # paired, no model calls
 pytest
 ```
 
@@ -272,11 +388,12 @@ triage/
   tools.py           search_issues and get_issue, date-filtered so a system never sees later issues
   llm.py             every model call: OpenAI-compatible client, disk cache, token counts
   meter.py           counts LLM calls, tokens and tool calls per issue, and traces the agent's steps
-  metrics.py         label F1, duplicate precision and recall, missing-info F1, bootstrap intervals
+  metrics.py         label F1, duplicate precision and recall, missing-info F1, bootstrap intervals,
+                     paired bootstrap for comparing two systems
   evaluate.py        run a system, score it, add a row to results.csv
   systems/           one file per experiment: e0_floor, e1_workflow, e2_agent (the loop, by hand), e3_tools,
-                     e4_force_answer
-scripts/             download_issues, build_dataset, run_experiment, check_llm
+                     e4_force_answer, e5_check_duplicate, e5b_strict_check, e6_missing_info
+scripts/             download_issues, build_dataset, run_experiment, compare_runs, check_llm
 ollama/Modelfile     qwen3.5:4b with an 8k-token window
 data/                gold.jsonl and dev_subset.json (committed); raw/ and processed/ (gitignored)
 results/             results.csv plus one predictions file per run

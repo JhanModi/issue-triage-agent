@@ -9,6 +9,7 @@ from triage.metrics import (
     invalid_citations,
     label_macro_f1,
     missing_info_f1,
+    paired_bootstrap,
 )
 
 
@@ -55,3 +56,17 @@ def test_bootstrap_ci_brackets_the_estimate_and_is_repeatable():
     low, high = bootstrap_ci(label_macro_f1, gold, pred, n_resamples=300)
     assert low <= point <= high
     assert (low, high) == bootstrap_ci(label_macro_f1, gold, pred, n_resamples=300)
+
+
+def test_paired_bootstrap_sees_a_small_consistent_gain_the_separate_intervals_hide():
+    # B fixes 4 of A's 20 mistakes and breaks nothing: each system's own interval is wide,
+    # but on the same issues B is never worse.
+    gold = ["bug"] * 60 + ["question"] * 40
+    pred_a = ["bug"] * 60 + ["question"] * 20 + ["bug"] * 20
+    pred_b = ["bug"] * 60 + ["question"] * 24 + ["bug"] * 16
+    a_low, a_high = bootstrap_ci(label_macro_f1, gold, pred_a, n_resamples=300)
+    b_low, b_high = bootstrap_ci(label_macro_f1, gold, pred_b, n_resamples=300)
+    assert b_low < a_high  # the separate intervals overlap
+    diff, low, high = paired_bootstrap(label_macro_f1, gold, pred_a, pred_b, n_resamples=300)
+    assert diff == pytest.approx(label_macro_f1(gold, pred_b) - label_macro_f1(gold, pred_a))
+    assert 0 < low <= diff <= high
