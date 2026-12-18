@@ -7,7 +7,7 @@ from typing import Any
 
 from pydantic import BaseModel
 
-from triage.config import GOLD_PATH, ISSUES_PATH
+from triage.config import DEV_SUBSET_PATH, GOLD_PATH, ISSUES_PATH
 from triage.schema import GoldLabel, Issue
 
 
@@ -33,6 +33,13 @@ def load_issues() -> dict[int, Issue]:
 
 
 def load_gold(split: str | None = None) -> list[GoldLabel]:
-    """Ground truth for one split ("dev" or "test"), or all of it."""
+    """Ground truth for one split ("dev", "test" or "devsub"), or all of it.
+
+    "devsub" is a fixed 300-issue slice of dev (data/dev_subset.json): all 70 duplicates plus
+    230 random others. It's for quick comparisons; duplicates are 23% of it instead of 6%.
+    """
     gold = [GoldLabel.model_validate(row) for row in read_jsonl(GOLD_PATH)]
+    if split == "devsub":
+        numbers = set(json.loads(DEV_SUBSET_PATH.read_text(encoding="utf-8"))["numbers"])
+        return [g for g in gold if g.number in numbers]
     return [g for g in gold if split is None or g.split == split]

@@ -18,6 +18,7 @@ RELEASES_PATH = PROCESSED_DIR / "releases.jsonl"
 DOCS_DIR = PROCESSED_DIR / "docs"
 GOLD_PATH = DATA_DIR / "gold.jsonl"
 GOLD_FIXES_PATH = DATA_DIR / "gold_fixes.jsonl"  # your hand-checked corrections
+DEV_SUBSET_PATH = DATA_DIR / "dev_subset.json"  # 300 dev issues for quick experiments
 
 # Outputs
 CACHE_DIR = ROOT / "cache"

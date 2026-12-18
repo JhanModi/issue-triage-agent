@@ -13,7 +13,7 @@ from triage.evaluate import append_results_row, run_system, score
 def main() -> None:
     parser = argparse.ArgumentParser(description="Run one triage system and score it.")
     parser.add_argument("system", help="A name from triage.systems.SYSTEMS, e.g. e1_workflow")
-    parser.add_argument("--split", choices=["dev", "test"], default="dev")
+    parser.add_argument("--split", choices=["dev", "devsub", "test"], default="dev")
     parser.add_argument("--limit", type=int, default=None, help="Only the first N issues, for quick dev runs")
     args = parser.parse_args()
 

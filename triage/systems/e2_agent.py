@@ -29,10 +29,11 @@ from triage.systems.e1_workflow import (
     LABEL_GUIDE,
     MISSING_GUIDE,
     format_issues,
+    output_schema,
     render_issue,
     reply,
 )
-from triage.tools import SEARCH_ISSUES_TOOL, search_issues
+from triage.tools import SEARCH_ISSUES_TOOL, get_issue, search_issues
 
 MAX_STEPS = 8  # model calls per issue
 
@@ -70,19 +71,28 @@ SUBMIT_TOOL = {
 }
 
 NUDGE = "Call search_issues to search, or submit_triage to answer."
+FINAL = "You are out of searches. Give your final triage now."  # Experiment 4 only
 
 
 def triage(issue: Issue) -> TriageResult:
+    return run_agent(issue, [SEARCH_ISSUES_TOOL, SUBMIT_TOOL])
+
+
+def run_agent(issue: Issue, tools: list[dict[str, Any]], force_answer: bool = False) -> TriageResult:
+    """The loop. Experiment 3 reuses it with one more tool, Experiment 4 with force_answer."""
+    offered = {tool["function"]["name"] for tool in tools}
     messages: list[dict[str, Any]] = [
         {"role": "system", "content": SYSTEM},
         {"role": "user", "content": render_issue(issue)},
     ]
-    seen: dict[int, str] = {}  # every issue a search returned: number -> title
+    seen: dict[int, str] = {}  # every issue it was shown: number -> title
 
-    for _ in range(MAX_STEPS):
+    for step in range(MAX_STEPS):
+        if force_answer and step == MAX_STEPS - 1:
+            return final_answer(messages, seen)
         message = complete(
             messages=messages,
-            tools=[SEARCH_ISSUES_TOOL, SUBMIT_TOOL],
+            tools=tools,
             reasoning_effort="none",  # same as Experiment 1
             temperature=0,
             max_tokens=300,
@@ -97,7 +107,7 @@ def triage(issue: Issue) -> TriageResult:
 
         messages[-1]["tool_calls"] = calls
         for call in calls:
-            outcome = run_tool(call, issue, seen)
+            outcome = run_tool(call, issue, seen, offered)
             if isinstance(outcome, TriageResult):
                 return outcome
             messages.append({"role": "tool", "tool_call_id": call["id"], "content": outcome})
@@ -105,7 +115,32 @@ def triage(issue: Issue) -> TriageResult:
     raise RuntimeError(f"no valid submit_triage after {MAX_STEPS} steps")
 
 
-def run_tool(call: dict[str, Any], issue: Issue, seen: dict[int, str]) -> TriageResult | str:
+def final_answer(messages: list[dict[str, Any]], seen: dict[int, str]) -> TriageResult:
+    """Experiment 4: the last allowed call can't search. It must answer, in a JSON schema that only
+    allows a valid answer (duplicate_of: an issue it was shown, or null), as in Experiment 1."""
+    messages.append({"role": "user", "content": FINAL})
+    message = complete(
+        messages=messages,
+        response_format={
+            "type": "json_schema",
+            "json_schema": {"name": "triage", "schema": output_schema([{"number": n} for n in seen])},
+        },
+        reasoning_effort="none",
+        temperature=0,
+        max_tokens=100,
+    )["choices"][0]["message"]
+    args = json.loads(message.get("content") or "{}")
+    outcome = submit(args, seen)
+    error = outcome if isinstance(outcome, str) else None
+    meter.trace.append({"tool": "final_answer", "args": args, "error": error})
+    if error:
+        raise RuntimeError(f"invalid final answer: {error}")
+    return outcome
+
+
+def run_tool(
+    call: dict[str, Any], issue: Issue, seen: dict[int, str], offered: set[str]
+) -> TriageResult | str:
     """Run one tool call: the final answer for a valid submit, otherwise the text the model sees next."""
     name = call["function"]["name"]
     try:
@@ -115,12 +150,26 @@ def run_tool(call: dict[str, Any], issue: Issue, seen: dict[int, str]) -> Triage
         return "Error: the arguments were not valid JSON."
 
     if name == "search_issues":
-        meter.tool_calls += 1  # counts searches; submit_triage is the answer, not a lookup
+        meter.tool_calls += 1  # counts lookups; submit_triage is the answer, not a lookup
         query = str(args.get("query", ""))
         hits = search_issues(query, before=issue.created_at, k=5)
         seen.update({h["number"]: h["title"] for h in hits})
         meter.trace.append({"tool": name, "query": query, "hits": [h["number"] for h in hits]})
         return format_issues(hits)
+
+    if name == "get_issue" and name in offered:  # Experiment 3 only
+        meter.tool_calls += 1
+        try:
+            number = int(args.get("number"))
+        except (TypeError, ValueError):
+            meter.trace.append({"tool": name, "error": "number is not an integer"})
+            return "Error: number must be an integer, like 7575."
+        found = get_issue(number, before=issue.created_at)
+        meter.trace.append({"tool": name, "number": number, "found": found is not None})
+        if found is None:
+            return f"There is no issue #{number} opened before this one."
+        seen[number] = found["title"]
+        return f"#{number} ({found['created_at'][:10]}) {found['title']}\n\n{found['body']}"
 
     if name == "submit_triage":
         outcome = submit(args, seen)

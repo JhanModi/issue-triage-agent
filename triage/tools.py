@@ -14,9 +14,10 @@ from typing import Any
 
 from triage.config import CORPUS_PATH
 from triage.data import read_jsonl
-from triage.retrieval import SearchIndex
+from triage.retrieval import SearchIndex, _timestamp
 
 SNIPPET_CHARS = 300
+ISSUE_CHARS = 1500  # get_issue shows this much of the body: enough to judge a duplicate
 
 
 @cache
@@ -45,6 +46,26 @@ def search_issues(query: str, before: datetime, k: int = 5) -> list[dict[str, An
         }
         for doc, score in hits
     ]
+
+
+@cache
+def _issues_by_number() -> dict[int, dict[str, Any]]:
+    return {doc["number"]: doc for doc in _issue_index().docs}
+
+
+def get_issue(number: int, before: datetime) -> dict[str, Any] | None:
+    """One issue by number, if it was opened before `before`; otherwise None.
+
+    Added in Experiment 3: the E2 agent searched for "#7575" on 106 dev issues, to read a
+    number the new issue mentions or one from its results. Keyword search can't do that.
+    """
+    doc = _issues_by_number().get(number)
+    if doc is None or _timestamp(doc["created_at"]) >= before.timestamp():
+        return None
+    body = doc["body"] or ""
+    if len(body) > ISSUE_CHARS:
+        body = body[:ISSUE_CHARS] + "\n[truncated]"
+    return {"number": number, "title": doc["title"], "created_at": doc["created_at"], "body": body}
 
 
 def search_releases(query: str, before: datetime, k: int = 3) -> list[dict[str, Any]]:
@@ -80,6 +101,23 @@ SEARCH_ISSUES_TOOL = {
             "type": "object",
             "properties": {"query": {"type": "string", "description": "Words to search for"}},
             "required": ["query"],
+        },
+    },
+}
+
+GET_ISSUE_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "get_issue",
+        "description": (
+            "Open one earlier uv issue by its number, to read more than a search shows: date, title "
+            "and the first 1,500 characters of the body. Use it for an issue number the new issue "
+            "mentions, or one from your search results."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {"number": {"type": "integer", "description": "The issue number, without #"}},
+            "required": ["number"],
         },
     },
 }

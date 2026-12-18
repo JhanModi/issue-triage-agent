@@ -15,16 +15,31 @@ snapshot of the repo, with an open model on a laptop GPU, for $0.
 | e0-floor | always "bug", the most common dev label; no duplicates, nothing missing | 0.21 | – | 0% | 0.00 | 0 | 0 s |
 | e1-workflow | search earlier issues by title (BM25, top 5), then one qwen3.5:4b call picks the label, duplicate and missing info; reply from a template | 0.69 | 17% (4 of 24) | 6% (4 of 70) | 0.16 | 1 | 2.1 s |
 | e2-agent | the model writes its own searches and decides when to stop (up to 8 calls), then answers through a checked tool | 0.70 | 4% (15 of 409) | 21% (15 of 70) | 0.12 | 5.1 | 19.5 s |
+| e4-force-answer | e2-agent, but if it hasn't answered after 7 calls, the 8th must answer (JSON schema, no searching) | 0.74 | 4% (15 of 395) | 21% (15 of 70) | 0.14 | 5.1 | ≈ 19.5 s* |
 
 Scores are on the dev split (1,270 issues opened Jul 2025 to Jun 2026). With that many issues,
 the 95% interval on label F1 is about ±0.03. Every metric's interval is in `results/results.csv`.
 e2-agent gave no answer on 13% of dev issues (it hit its 8-call limit); those count as wrong.
+e4-force-answer answers every issue. *Its first 7 calls replayed from e2-agent's cache, so its
+latency wasn't measured; it's e2-agent's plus one short call on the 17% of issues that reach it.
 
 **Test split** (200 issues opened Jul to mid-Nov 2026, after the model was released): label F1 is
-0.26 for e0-floor, 0.65 [0.55, 0.73] for e1-workflow and 0.69 [0.59, 0.76] for e2-agent, and
-missing-info F1 is 0.14 for both models. Its 14 duplicates are too few to score. e1-workflow
-named 5 and none matched the gold, though two of them look like real duplicates the gold misses
-(#21310 → #21309, #23149 → #8947). e2-agent named 49, none matching, and gave up on 10% of issues.
+0.26 for e0-floor, 0.65 [0.55, 0.73] for e1-workflow, 0.69 [0.59, 0.76] for e2-agent and 0.73
+[0.64, 0.80] for e4-force-answer. Missing-info F1 is 0.14 for e1 and e2 and 0.10 for e4. Its 14
+duplicates are too few to score. e1-workflow named 5 and none matched the gold, though two of
+them look like real duplicates the gold misses (#21310 → #21309, #23149 → #8947). e2-agent named
+49, none matching, and gave up on 10% of issues; e4-force-answer named 48 and gave up on none.
+
+**Dev subset** (300 issues: all 70 dev duplicates plus 230 random others, listed in
+`data/dev_subset.json`). A full dev run of an agent takes 7 hours, so from E3 on each change is
+compared here first. Duplicates are 23% of the subset instead of 6%, so instead of precision the
+table counts false alarms: wrong duplicates named on the 230 issues that aren't duplicates.
+
+| Run | Change | Label F1 | Dups right (of 70) | False alarms (of 230) | Missing-info F1 | Gave up | LLM calls | Input tokens |
+|---|---|---|---|---|---|---|---|---|
+| e2-agent | as above (scored from its full dev run) | 0.76 | 15 | 77 | 0.09 | 10% | 5.0 | 13,200 |
+| e3-tools | adds `get_issue(number)`: open an earlier issue by its number | 0.66 | 17 | 76 | 0.19 | 28% | 5.8 | 16,100 |
+| e4-force-answer | back to e2-agent; the 8th call must answer | 0.79 | 15 | 74 | 0.11 | 0% | 5.0 | 13,200 |
 
 What the metrics mean:
 - **Label F1:** macro-F1 over bug, question and enhancement, so the rarer labels count as much
@@ -74,6 +89,11 @@ issue -> model -> search_issues(query) -> results back to the model -> ... (up t
                -> submit_triage(label, duplicate_of, missing)
                   checked: duplicate_of must be an issue it saw, else the error goes back to the model
                -> reply from the same template
+
+e3-tools: the same loop, plus get_issue(number) -> date, title, first 1,500 characters of the body
+
+e4-force-answer: e2-agent's loop; if there's no answer after 7 calls, the 8th gets no tools
+                 -> must answer in a JSON schema (duplicate_of: an issue it was shown, or null)
 ```
 
 ## What I tried
@@ -125,9 +145,57 @@ issues (13%) it never answered at all.
 So the agent loop pays off where the fixed pipeline was capped (it finds more originals and
 labels better when it finishes), but it needs limits the workflow never did.
 
-**Next.** E3 works on the tools: a way to open an issue by number (the agent kept trying) and
-better search. E4 adds guardrails: force an answer when the call budget runs out, and check a
-named duplicate before accepting it.
+**A tool to open an issue by number (0.66 on the subset).** E2 searched for an issue number
+like "#7575" on 106 dev issues: half the time a number the new issue mentions, half the time one
+from its own results whose 300-character snippet wasn't enough. Keyword search can't look up a
+number, so E3 adds `get_issue(number)`, built for exactly those two needs: it returns the date,
+title and first 1,500 characters of an earlier issue (later issues stay hidden). Nothing else
+changed, and E2's own requests were checked to be byte-identical after the loop was shared.
+
+It fixed that failure and caused a bigger one:
+- **Number searches are gone.** 23 subset issues had one in E2, 3 in E3.
+- **It opens issues by habit, not need.** It opened at least one issue on 293 of 300, about 2 per
+  issue. After its first search it opened a result 243 times, and searched again only 56.
+- **Give-ups nearly tripled, from 10% to 28%.** Opening issues spends the same 8-call budget, and
+  it still rarely decides it has seen enough. That explains most of the drop in label F1: on the
+  168 labelled issues both answered, accuracy is about the same (E2 0.82, E3 0.79).
+- **Duplicates didn't improve.** 17 right against 15 is 6 gained and 4 lost, which is noise, and
+  false alarms didn't move (76 against 77). It saw the original slightly less often (29 against
+  33), because it searched less.
+- **It costs more:** 16% more model calls and 22% more input tokens.
+- Missing-info F1 rose from 0.09 to 0.19, but the interval is wide (0.08 to 0.31) and nothing in
+  the change targets it.
+
+The lesson: a tool that's offered gets used, and it changes how the agent spends its whole
+budget, not just the step it was built for. E2 is still the best system.
+
+**A forced final answer (0.74).** Back to E2, with one change: if the agent hasn't answered
+after 7 calls, the 8th can't search. It's told "You are out of searches. Give your final triage
+now." and must reply in a JSON schema that only allows a valid triage, the mechanism E1 used.
+The budget stays at 8 calls and steps 1 to 7 are exactly E2's, so they replayed from E2's cache:
+the full dev run took 22 minutes instead of 7 hours.
+
+- **No more give-ups:** 0 on dev and test, down from 13% and 10%.
+- **Label F1 rose from 0.70 to 0.74 on dev, and from 0.69 to 0.73 on test.** The intervals
+  overlap, but this isn't noise: the two runs give identical answers on 1,068 of 1,270 dev
+  issues, and the gain comes from the forced answers, 148 of 198 labelled ones right where E2
+  had nothing.
+- **Duplicates are unchanged.** Forced answers almost never name one (2 of 219), so recall stays
+  at 15 of 70, and wrong duplicates named on the 8th call are gone (409 named, now 395).
+- **A new failure: forced answers hedge.** 186 of the 219 ask for missing info, where maintainers
+  asked on 43, nearly always for reproduction steps. Missing-info F1 still rose (0.12 to 0.14),
+  since a give-up scored nothing, but flagged issues went from 281 to 444, against 182.
+- **Reserving the 8th call costs something too.** E2 answered 59 issues on its 8th call; E4
+  changed 42 of those answers, dropping some wrong duplicates and adding reproduction-step
+  requests. No right duplicate was lost.
+
+The lesson: stopping is a guardrail the loop should own, not something left to the model. How
+it stops matters too: a forced answer with no way to say "not sure" pushes the doubt somewhere
+else, here into asking for reproduction steps. E4 is now the best system.
+
+**Next.** The biggest remaining failure is duplicate false alarms: 380 of 1,270 dev issues get
+a wrong "this is a duplicate" reply, the most damaging mistake a triage bot can make. Then
+over-asking for missing info, then questions labelled as bugs.
 
 ## Limitations
 
@@ -182,6 +250,8 @@ python scripts/build_dataset.py              # issues, gold answers, search corp
 python scripts/run_experiment.py e1_workflow --split dev --limit 50   # quick check
 python scripts/run_experiment.py e1_workflow --split dev
 python scripts/run_experiment.py e2_agent --split dev
+python scripts/run_experiment.py e3_tools --split devsub   # the 300-issue subset, about 2 hours
+python scripts/run_experiment.py e4_force_answer --split dev   # minutes if e2_agent's dev run is cached
 pytest
 ```
 
@@ -199,15 +269,16 @@ triage/
   data.py            JSONL loading
   gold.py            rules that turn maintainer actions into answers, with flags for doubtful ones
   retrieval.py       BM25, written out (hybrid and reranking come in E3)
-  tools.py           search_issues, date-filtered so a system never sees later issues
+  tools.py           search_issues and get_issue, date-filtered so a system never sees later issues
   llm.py             every model call: OpenAI-compatible client, disk cache, token counts
   meter.py           counts LLM calls, tokens and tool calls per issue, and traces the agent's steps
   metrics.py         label F1, duplicate precision and recall, missing-info F1, bootstrap intervals
   evaluate.py        run a system, score it, add a row to results.csv
-  systems/           one file per experiment: e0_floor, e1_workflow, e2_agent (the loop, by hand)
+  systems/           one file per experiment: e0_floor, e1_workflow, e2_agent (the loop, by hand), e3_tools,
+                     e4_force_answer
 scripts/             download_issues, build_dataset, run_experiment, check_llm
 ollama/Modelfile     qwen3.5:4b with an 8k-token window
-data/                gold.jsonl (committed); raw/ and processed/ (gitignored)
+data/                gold.jsonl and dev_subset.json (committed); raw/ and processed/ (gitignored)
 results/             results.csv plus one predictions file per run
 tests/               schema, gold rules, retrieval, metrics, evaluation, the agent loop; no model calls
 ```
